@@ -10,6 +10,8 @@
 
 ---
 
+See the [client quickstart](https://caveira.app/docs) to install caveira, sign in for hosted models, or use a model on your own computer.
+
 Install the terminal client on macOS or Linux:
 
 ```sh
