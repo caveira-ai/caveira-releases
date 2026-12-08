@@ -18,4 +18,4 @@ Install the terminal client on macOS or Linux:
 curl -fsSL https://caveira.app/install.sh | sh
 ```
 
-The macOS app is `caveira.dmg` on the [latest release](https://github.com/justin06lee/caveira-releases/releases/latest), or at [caveira.app/download/macos](https://caveira.app/download/macos). Each release's `checksums.txt` has the SHA-256 of every file in it.
+The macOS app is `caveira.dmg` on the [latest release](https://github.com/caveira-ai/caveira-releases/releases/latest), or at [caveira.app/download/macos](https://caveira.app/download/macos). Each release's `checksums.txt` has the SHA-256 of every file in it.
