@@ -1,0 +1,151 @@
+# caveira-ai/caveira-releases: .github/workflows/release.yml
+#
+# Builds, signs, notarizes and publishes a release on GitHub's runners. All
+# of it is done by a script in the private source, fetched at the ref; each
+# job runs it in one step, which prints "ok" or "failed". A failure's log is
+# encrypted to our own keys and kept one day.
+#
+# Started from the source repository once its tests pass, or by hand by
+# someone with write access. ref: a vX.Y.Z tag, or a full commit hash for a
+# dry run that publishes nothing.
+name: release
+run-name: ${{ startsWith(inputs.ref || github.event.client_payload.ref, 'v') && format('release {0}', inputs.ref || github.event.client_payload.ref) || 'release' }}
+
+on:
+  repository_dispatch:
+    types: [release]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "A vX.Y.Z tag, or a full commit hash for a dry run"
+        required: true
+      publish:
+        description: "Publish (a vX.Y.Z tag only)"
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  REF: ${{ inputs.ref || github.event.client_payload.ref }}
+  PUBLISH: ${{ inputs.publish == true || github.event.client_payload.publish == true }}
+
+jobs:
+  build:
+    name: build
+    strategy:
+      fail-fast: true
+      matrix:
+        n: [0, 1, 2]
+    runs-on: macos-latest
+    environment: release
+    timeout-minutes: 45
+    steps:
+      - name: fetch
+        env:
+          SOURCE_KEY: ${{ secrets.SOURCE_KEY }}
+          SOURCE_REPO: ${{ secrets.SOURCE_REPO }}
+        run: |
+          set -euo pipefail
+          [[ $REF =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|[0-9a-f]{40})$ ]] || { echo "::error::bad ref"; exit 1; }
+          umask 077
+          key=$RUNNER_TEMP/source_key
+          printf '%s\n' "$SOURCE_KEY" >"$key"
+          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" >"$RUNNER_TEMP/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts -o StrictHostKeyChecking=yes -o LogLevel=QUIET"
+          spec=$REF; [[ $REF == v* ]] && spec="+refs/tags/$REF:refs/tags/$REF"
+          git init -q src
+          git -C src remote add origin "git@github.com:$SOURCE_REPO.git"
+          git -C src fetch -q --no-tags --depth=1 origin "$spec" >/dev/null 2>&1 || { rm -f "$key"; echo "::error::failed"; exit 1; }
+          git -C src -c advice.detachedHead=false checkout -q FETCH_HEAD >/dev/null 2>&1
+          rm -f "$key"
+      - name: run
+        run: src/.github/release/run.sh build "${{ matrix.n }}" "$REF"
+      - name: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: part-${{ matrix.n }}
+          path: ${{ runner.temp }}/part.age
+          compression-level: 0
+          retention-days: 1
+      - name: log
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: log-build-${{ matrix.n }}
+          path: ${{ runner.temp }}/log.age
+          if-no-files-found: ignore
+          retention-days: 1
+
+  publish:
+    name: publish
+    needs: build
+    runs-on: macos-latest
+    environment: release
+    timeout-minutes: 150
+    permissions:
+      contents: write
+    steps:
+      - name: fetch
+        env:
+          SOURCE_KEY: ${{ secrets.SOURCE_KEY }}
+          SOURCE_REPO: ${{ secrets.SOURCE_REPO }}
+        run: |
+          set -euo pipefail
+          [[ $REF =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|[0-9a-f]{40})$ ]] || { echo "::error::bad ref"; exit 1; }
+          umask 077
+          key=$RUNNER_TEMP/source_key
+          printf '%s\n' "$SOURCE_KEY" >"$key"
+          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" >"$RUNNER_TEMP/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts -o StrictHostKeyChecking=yes -o LogLevel=QUIET"
+          spec=$REF; [[ $REF == v* ]] && spec="+refs/tags/$REF:refs/tags/$REF"
+          git init -q src
+          git -C src remote add origin "git@github.com:$SOURCE_REPO.git"
+          git -C src fetch -q --no-tags --depth=1 origin "$spec" >/dev/null 2>&1 || { rm -f "$key"; echo "::error::failed"; exit 1; }
+          git -C src -c advice.detachedHead=false checkout -q FETCH_HEAD >/dev/null 2>&1
+          rm -f "$key"
+      - name: download
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: part-*
+          path: ${{ runner.temp }}/parts
+      - name: run
+        env:
+          HANDOFF_KEY: ${{ secrets.HANDOFF_KEY }}
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          GH_TOKEN: ${{ github.token }}
+        run: src/.github/release/run.sh publish "$REF" "$PUBLISH"
+      - name: log
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: log-publish
+          path: ${{ runner.temp }}/log.age
+          if-no-files-found: ignore
+          retention-days: 1
+
+  # The encrypted builds go when the run ends, however it went.
+  cleanup:
+    name: cleanup
+    needs: [build, publish]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: cleanup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" -q '.artifacts[] | select(.name | startswith("part-")) | .id'); do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" >/dev/null
+          done
